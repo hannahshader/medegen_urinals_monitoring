@@ -19,7 +19,7 @@ def window(shift: int, day: date):
     }[shift]
 
 SQL = """
-SELECT pd.meta->>'start_time', pd.image_url
+SELECT pd.meta->>'start_time', pd.meta->>'s3_video_bucket' as bucket
 FROM plastic_defect pd
 WHERE pd.team_id = 28 AND pd.factory_id = 76 AND pd.station_id = 1
   AND pd.deleted_at IS NULL
@@ -39,8 +39,8 @@ def main():
         cur.execute(SQL, (start, end))
         rows = cur.fetchall()
 
-    for start_time, image_url in rows:
-        prefix = image_url.removeprefix(f"s3://{BUCKET}/")
+    for start_time, bucket in rows:
+        prefix = bucket.removeprefix(f"s3://{BUCKET}/")
         pages = s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=prefix)
         for page in pages:
             for obj in page.get("Contents", []):
