@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Usage: python monitor_list.py 1            # shift 1, today (Central)
+"""Usage: python monitor_list.py 1                 # shift 1, today (Central)
           python monitor_list.py 3 2026-11-24
+          python monitor_list.py 1 --first-2h      # first 2 hours of the shift
 """
-import sys, boto3, psycopg2
+import argparse, boto3, psycopg2
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
 from constant import DB_CONFIG
@@ -10,13 +11,16 @@ from constant import DB_CONFIG
 CT = ZoneInfo("America/Chicago")
 BUCKET = "tristar-ai"
 
-def window(shift: int, day: date):
+def window(shift: int, day: date, first_two_hours: bool = False):
     at = lambda dd, h, m: datetime.combine(dd, time(h, m), CT)
-    return {
+    start, end = {
         1: (at(day, 6, 30), at(day, 14, 30)),
         2: (at(day, 14, 30), at(day, 22, 0)),
         3: (at(day - timedelta(1), 22, 30), at(day, 6, 30)),
     }[shift]
+    if first_two_hours:
+        end = start + timedelta(hours=2)
+    return start, end
 
 SQL = """
 SELECT pd.meta->>'start_time', pd.meta->>'s3_video_bucket' as bucket
@@ -29,9 +33,14 @@ ORDER BY pd."timestamp" DESC
 """
 
 def main():
-    shift = int(sys.argv[1])
-    day = date.fromisoformat(sys.argv[2]) if len(sys.argv) > 2 else datetime.now(CT).date()
-    start, end = window(shift, day)
+    p = argparse.ArgumentParser()
+    p.add_argument("shift", type=int)
+    p.add_argument("day", nargs="?", type=date.fromisoformat)
+    p.add_argument("--first-2h", action="store_true",
+                   help="only videos from the first 2 hours of the shift")
+    args = p.parse_args()
+    day = args.day or datetime.now(CT).date()
+    start, end = window(args.shift, day, args.first_2h)
 
     conn = psycopg2.connect(**DB_CONFIG)
     s3 = boto3.client("s3")
