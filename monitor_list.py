@@ -25,7 +25,12 @@ def window(shift: int, day: date, first_two_hours: bool = False):
 SQL = """
 SELECT pd.meta->>'start_time', pd.meta->>'s3_video_bucket' as bucket
 FROM plastic_defect pd
-WHERE pd.team_id = 28 AND pd.factory_id = 76 AND pd.station_id = 1
+WHERE
+    (
+        (pd.team_id = 28 AND pd.factory_id = 76 AND pd.station_id = 1)
+        OR (pd.team_id = 7 AND pd.factory_id = 49 AND pd.station_id = 2)
+        OR (pd.team_id = 7 AND pd.factory_id = 49 AND pd.station_id = 1)
+    )
   AND pd.deleted_at IS NULL
   AND pd.defect_types @> ARRAY['incomplete_box']
   AND pd."timestamp" >= %s AND pd."timestamp" <= %s
