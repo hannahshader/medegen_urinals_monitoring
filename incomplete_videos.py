@@ -73,6 +73,49 @@ WHERE
 ORDER BY pd."timestamp" DESC
 """
 
+# Same stations and window as SQL / SQL_AT, but every non-deleted row counts.
+# incomplete_box is a subset, so the two numbers can be compared.
+SQL_COUNTS = """
+SELECT
+    COUNT(*) AS total,
+    COUNT(*) FILTER (
+        WHERE pd.defect_types @> ARRAY['incomplete_box']
+    ) AS incomplete_box
+FROM plastic_defect pd
+WHERE
+    (
+        (pd.team_id = 28 AND pd.factory_id = 76 AND pd.station_id = 1)
+        OR (pd.team_id = 7 AND pd.factory_id = 49 AND pd.station_id = 2)
+        OR (pd.team_id = 7 AND pd.factory_id = 49 AND pd.station_id = 1)
+    )
+    AND pd.deleted_at IS NULL
+    AND pd."timestamp" >= %s
+    AND pd."timestamp" <= %s
+"""
+
+SQL_AT_COUNTS = """
+SELECT
+    COUNT(*) AS total,
+    COUNT(*) FILTER (
+        WHERE pd.defect_types @> ARRAY['incomplete_box']
+    ) AS incomplete_box
+FROM plastic_defect pd
+WHERE
+    (
+        (pd.team_id = 28 AND pd.factory_id = 76 AND pd.station_id = 1)
+        OR (pd.team_id = 7 AND pd.factory_id = 49 AND pd.station_id = 2)
+        OR (pd.team_id = 7 AND pd.factory_id = 49 AND pd.station_id = 1)
+    )
+  AND pd.deleted_at IS NULL
+  AND (
+    (
+      (pd.meta->>'start_time')::timestamptz <= %s
+      AND (pd.meta->>'end_time')::timestamptz >= %s
+    )
+    OR abs(extract(epoch FROM (pd."timestamp" - %s))) <= %s
+  )
+"""
+
 _BUCKET_SELECT = "pd.meta->>'s3_video_bucket' as bucket"
 
 
