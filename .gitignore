@@ -1,3 +1,10 @@
 .venv/
 .env
 __pycache__/
+
+# Sorted frame output from sort_frames.py
+cups/
+corners/
+
+# Tests
+tests/

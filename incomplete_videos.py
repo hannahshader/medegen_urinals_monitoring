@@ -1,16 +1,17 @@
 """Shared listing helpers for medegen_urinals_monitoring tools.
 
-Provides the shift window, SQL queries, timestamp parser, and S3 URI
-iterator that both monitor_list.py and sort_frames.py use.  Nothing here
-connects to the database or S3; callers supply those resources.
+Provides the shift window, SQL queries, and timestamp parser that both
+monitor_list.py and sort_frames.py use.  Nothing here connects to the
+database or S3; callers supply those resources.
+
+Each incomplete_box row stores its own video at meta.s3_video. Callers
+use that URL directly.
 """
 from datetime import datetime, date, time, timedelta
-from typing import Iterator
 from zoneinfo import ZoneInfo
 
 CT = ZoneInfo("America/Chicago")
 UTC = ZoneInfo("UTC")
-BUCKET = "tristar-ai"
 # Defect rows are stored a few seconds after end_time, and the clock time
 # shown for a defect is that timestamp rounded down to the second.
 TIMESTAMP_MATCH_SECONDS = 2
@@ -36,8 +37,7 @@ def window(shift: int, day: date, first_two_hours: bool = False):
 
 SQL = """
 SELECT
-    pd.meta->>'start_time' AS start_time,
-    pd.meta->>'s3_video_bucket' AS bucket
+    pd.meta->>'s3_video' AS s3_video
 FROM plastic_defect pd
 WHERE
     (
@@ -53,7 +53,7 @@ ORDER BY pd."timestamp" DESC
 """
 
 SQL_AT = """
-SELECT pd.meta->>'start_time', pd.meta->>'end_time', pd.meta->>'s3_video_bucket' as bucket
+pd.meta->>'s3_video' AS s3_video
 FROM plastic_defect pd
 WHERE
     (
@@ -116,18 +116,18 @@ WHERE
   )
 """
 
-_BUCKET_SELECT = "pd.meta->>'s3_video_bucket' as bucket"
+_VIDEO_SELECT = "pd.meta->>'s3_video' AS s3_video"
 
 
 def select_image_url(sql: str) -> str:
-    """Return *sql* with the video-bucket column replaced by pd.image_url.
+    """Return *sql* with the s3_video column replaced by pd.image_url.
 
     The WHERE clause and parameter order stay the same. Callers print the
-    column as-is; it is a URL, not an S3 prefix to list.
+    column as-is.
     """
-    if sql.count(_BUCKET_SELECT) != 1:
-        raise ValueError("query does not select s3_video_bucket exactly once")
-    return sql.replace(_BUCKET_SELECT, "pd.image_url")
+    if sql.count(_VIDEO_SELECT) != 1:
+        raise ValueError("query does not select s3_video exactly once")
+    return sql.replace(_VIDEO_SELECT, "pd.image_url")
 
 
 def parse_timestamp(value: str, tz_name: str) -> datetime:
@@ -140,18 +140,3 @@ def parse_timestamp(value: str, tz_name: str) -> datetime:
             "pass the timestamp without an offset and set --tz to ny, central, or utc"
         )
     return dt.replace(tzinfo=TZS[tz_name]).astimezone(UTC)
-
-
-def iter_video_uris(prefix: str, s3) -> Iterator[str]:
-    """Yield s3:// URIs for every .mp4 key under *prefix* in BUCKET.
-
-    *prefix* is the value of the s3_video_bucket meta field, e.g.
-    ``s3://tristar-ai/some/path/``.  Keys that do not end in ``.mp4``
-    are silently skipped.
-    """
-    key_prefix = prefix.removeprefix(f"s3://{BUCKET}/")
-    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=key_prefix)
-    for page in pages:
-        for obj in page.get("Contents", []):
-            if obj["Key"].endswith(".mp4"):
-                yield f"s3://{BUCKET}/{obj['Key']}"

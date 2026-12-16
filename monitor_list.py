@@ -2,31 +2,30 @@
 """Usage: python monitor_list.py 1                 # shift 1, today (Central)
           python monitor_list.py 3 2026-11-24
           python monitor_list.py 1 --first-2h      # first 2 hours of the shift
-          python monitor_list.py 1 --image-url     # print image_url, not video URIs
+          python monitor_list.py 1 --image-url     # print image_url, not s3_video
           python monitor_list.py 1 --counts        # total rows and incomplete_box count
           python monitor_list.py --timestamp 2026-11-24T10:15:00 --tz central
           python monitor_list.py --timestamp 2026-11-24T11:15:00 --tz ny
           python monitor_list.py --timestamp 2026-11-24T16:15:00 --tz utc
 """
-import argparse, sys, boto3, psycopg2
+import argparse, sys, psycopg2
 from datetime import datetime, date
 from constant import DB_CONFIG
 from incomplete_videos import (
-    CT, TZS, BUCKET, TIMESTAMP_MATCH_SECONDS,
+    CT, TZS, TIMESTAMP_MATCH_SECONDS,
     window, SQL, SQL_AT, SQL_COUNTS, SQL_AT_COUNTS,
-    parse_timestamp, iter_video_uris, select_image_url,
+    parse_timestamp, select_image_url,
 )
 
 
-def print_videos(rows, image_url=False):
-    if image_url:
-        for row in rows:
-            print("\t".join("" if value is None else str(value) for value in row))
-        return
-    s3 = boto3.client("s3")
-    for *fields, bucket in rows:
-        for uri in iter_video_uris(bucket, s3):
-            print("\t".join((*fields, uri)))
+def print_videos(rows):
+    """Print one tab-separated line per incomplete_box row.
+
+    The last column is that row's s3_video (or image_url when requested).
+    A null column prints as an empty field.
+    """
+    for row in rows:
+        print("\t".join("" if value is None else str(value) for value in row))
 
 def print_counts(row):
     if row is None:
@@ -42,7 +41,7 @@ def main():
     p.add_argument("--first-2h", action="store_true",
                    help="only videos from the first 2 hours of the shift")
     p.add_argument("--image-url", action="store_true",
-                   help="print pd.image_url instead of listing videos under s3_video_bucket")
+                   help="print pd.image_url instead of meta.s3_video")
     p.add_argument("--counts", action="store_true",
                    help="print how many plastic_defect rows are in the window "
                         "and how many include incomplete_box")
@@ -89,7 +88,7 @@ def main():
             print_counts(cur.fetchone())
             return
         rows = cur.fetchall()
-    print_videos(rows, args.image_url)
+    print_videos(rows)
 
 if __name__ == "__main__":
     main()

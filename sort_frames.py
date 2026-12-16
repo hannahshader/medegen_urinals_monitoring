@@ -588,12 +588,11 @@ def _download_object(uri: str, work_dir: Path) -> Path:
 def main() -> None:
     import argparse  # noqa: PLC0415
     import psycopg2  # noqa: PLC0415
-    import boto3 as _boto3  # noqa: PLC0415
     from datetime import date, datetime  # noqa: PLC0415
     from constant import DB_CONFIG  # noqa: PLC0415
     from incomplete_videos import (  # noqa: PLC0415
         CT, TZS, TIMESTAMP_MATCH_SECONDS,
-        window as _shift_window, SQL, SQL_AT, parse_timestamp, iter_video_uris,
+        window as _shift_window, SQL, SQL_AT, parse_timestamp,
     )
     from sample_frames import sample_last_window  # noqa: PLC0415
 
@@ -661,11 +660,17 @@ def main() -> None:
     finally:
         conn.close()
 
-    s3 = _boto3.client("s3")
     uris: list[str] = []
-    for *_, bucket in rows:
-        for uri in iter_video_uris(bucket, s3):
-            uris.append(uri)
+    for row in rows:
+        s3_video = row[-1]
+        if not s3_video:
+            print(
+                "incomplete_box row has no s3_video: "
+                + "\t".join("" if value is None else str(value) for value in row[:-1]),
+                file=sys.stderr,
+            )
+            continue
+        uris.append(s3_video)
 
     print(f"# {len(uris)} video(s) matched", file=sys.stderr)
     if not uris:
