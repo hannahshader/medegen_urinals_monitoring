@@ -5,6 +5,7 @@ Steps:
   10 — data layer: REPORT_DETAIL_SQL, fetch_shift, build_report_model
   11 — PDF rendering: report_lines, render_pdf
   12 — CLI wiring: main()
+  19 — unavailable-in-Drive annotations; main reordered (upload → render → email)
 """
 
 from datetime import datetime, timedelta
@@ -103,14 +104,21 @@ def build_report_model(anchor_date, shift_rows):
 # Step 11 — PDF rendering
 # ---------------------------------------------------------------------------
 
-def report_lines(model):
+def report_lines(model, unavailable_names=None):
     """Return the ordered text content of the report as a list of strings.
 
     Order: title, then for each shift in numeric order 1/2/3:
       - shift header: 'Shift N: {incomplete} incomplete of {total} total'
       - for each box in the shift: 'Start time: …' then 'Video name: …'
     An empty shift (no boxes) renders only its header.
+
+    *unavailable_names* is a set of video basenames whose Drive upload failed
+    or timed out.  When it is truthy and a box's ``vname`` is in it, the
+    start-time line gains the suffix `` (Currently unavailable in Drive)``.
+    ``None`` or an empty set produces no annotations.  A ``(no video)`` box
+    is never annotated.
     """
+    unavailable = unavailable_names or ()
     anchor = model["title_date"]
     lines = [f"Daily Report {anchor.strftime('%m/%d/%Y')}"]
     for shift in model["shifts"]:
@@ -119,7 +127,14 @@ def report_lines(model):
             f"{shift['incomplete']} incomplete of {shift['total']} total"
         )
         for dt_ct, vname in shift["boxes"]:
-            lines.append(f"Start time: {format_start_time(dt_ct)}")
+            start_line = f"Start time: {format_start_time(dt_ct)}"
+            if (
+                unavailable
+                and vname != "(no video)"
+                and vname in unavailable
+            ):
+                start_line += " (Currently unavailable in Drive)"
+            lines.append(start_line)
             lines.append(f"Video name: {vname}")
     return lines
 
@@ -164,10 +179,11 @@ def _make_numbered_canvas_class():
     return NumberedCanvas
 
 
-def render_pdf(model, out_path):
+def render_pdf(model, out_path, unavailable_names=None):
     """Render *model* to a PDF at *out_path* using reportlab.
 
     Each page has a '-- x of y --' footer provided by _NumberedCanvas.
+    *unavailable_names* is forwarded to ``report_lines``.
     """
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import getSampleStyleSheet
@@ -181,7 +197,7 @@ def render_pdf(model, out_path):
     normal_style = styles["Normal"]
 
     story = []
-    for line in report_lines(model):
+    for line in report_lines(model, unavailable_names):
         if line.startswith("Daily Report "):
             story.append(Paragraph(line, title_style))
             story.append(Spacer(1, 0.1 * inch))
@@ -313,15 +329,17 @@ def main(argv=None):
         conn.close()
 
     model = build_report_model(anchor_date, shift_rows)
-    render_pdf(model, out_path)
-    print(str(out_path))
 
-    # Delivery (unless --pdf-only).
+    # Upload first (unless --pdf-only) so the PDF can flag videos that
+    # failed or timed out.  Per-video skips stay inside upload_videos and
+    # never set delivery_ok = False.
+    unavailable_names = set()
     delivery_ok = True
+    client = None
     if not args.pdf_only:
         import os
         import report_delivery
-        from report_config import GDRIVE_CONFIG_PATH, REPORT_EMAIL
+        from report_config import GDRIVE_CONFIG_PATH
         from gdrive_video_share import VideoShareClient
 
         drive_folder_link = os.environ.get("DRIVE_FOLDER_LINK", "").strip()
@@ -329,18 +347,36 @@ def main(argv=None):
         try:
             report_delivery.require_drive_folder_link(drive_folder_link)
             client = VideoShareClient.from_config(GDRIVE_CONFIG_PATH)
-            msg_id = report_delivery.deliver_report(
-                client=client,
-                urls=upload_urls,
-                drive_folder_link=drive_folder_link,
-                pdf_path=str(out_path),
-                log_path=log_path,
-                destination_email=REPORT_EMAIL,
+            existing = report_delivery.drive_existing_names(
+                client, drive_folder_link
             )
-            print(msg_id)
+            _ids, unavailable_names = report_delivery.upload_videos(
+                client, upload_urls, drive_folder_link, log_path, existing
+            )
         except Exception as exc:
             print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
             delivery_ok = False
+
+    render_pdf(model, out_path, unavailable_names)
+    print(str(out_path))
+
+    # Email the rendered PDF (unless --pdf-only, and only if setup succeeded).
+    if not args.pdf_only and delivery_ok:
+        from report_config import REPORT_EMAILS
+        if not REPORT_EMAILS:
+            print("REPORT_EMAILS is empty; no one to email the report to",
+                  file=sys.stderr)
+            delivery_ok = False
+        # One message per recipient; a failure for one must not skip the rest.
+        for addr in REPORT_EMAILS:
+            try:
+                msg_id = client.send_pdf_email(
+                    destination_email=addr, pdf_path=str(out_path)
+                )
+                print(msg_id)
+            except Exception as exc:
+                print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+                delivery_ok = False
 
     # Retention (always runs, including --pdf-only).
     import report_delivery

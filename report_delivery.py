@@ -3,8 +3,10 @@
 Steps covered:
   13 — collect_upload_urls, fetch_upload_urls
   14 — require_drive_folder_link, upload_videos
-  15 — deliver_report
   16 — purge_old_reports
+  17 — drive_existing_names
+  18 — per-video timeout and skip-and-continue
+  19 — deliver_report retired (main orchestrates upload, render, email)
 
 Run tests from medegen_urinals_monitoring:
     .venv/bin/python -m unittest tests.test_report_delivery -v
@@ -96,8 +98,46 @@ def _load_skip_log(log_path) -> set:
     return skip
 
 
-def upload_videos(client, urls, drive_folder_link, log_path) -> list:
-    """Upload each URL not already in the skip-log to Drive.
+def _upload_one(client, url, drive_folder_link, timeout_s):
+    """Upload one URL, bounded by *timeout_s*.
+
+    Runs ``client.upload_from_s3`` in a daemon thread and joins with
+    *timeout_s*.  If the thread is still alive after the join, raise
+    ``TimeoutError`` and abandon the daemon (it dies with the process).
+    If the worker captured an exception, re-raise it.  Otherwise return
+    the file id.
+    """
+    import threading
+
+    box: dict = {}
+
+    def _worker():
+        try:
+            box["file_id"] = client.upload_from_s3(
+                s3_url=url, drive_folder_link=drive_folder_link
+            )
+        except Exception as exc:
+            box["exc"] = exc
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    thread.join(timeout_s)
+    if thread.is_alive():
+        raise TimeoutError
+    if "exc" in box:
+        raise box["exc"]
+    return box["file_id"]
+
+
+def upload_videos(
+    client,
+    urls,
+    drive_folder_link,
+    log_path,
+    existing_names=None,
+    timeout_s=None,
+) -> tuple:
+    """Upload each URL, skipping Drive duplicates, skip-log hits, and failures.
 
     Parameters
     ----------
@@ -109,105 +149,62 @@ def upload_videos(client, urls, drive_folder_link, log_path) -> list:
         Drive folder URL passed verbatim to ``upload_from_s3``.
     log_path:
         Path to the per-date JSONL skip-log.  Created if absent.
+    existing_names:
+        Filenames already present in the Drive folder.  A URL whose
+        basename is in this set is skipped as available.
+    timeout_s:
+        Per-video upload cap in seconds.  Defaults to
+        ``REPORT_UPLOAD_TIMEOUT_S`` from ``report_config``.
 
     Returns
     -------
-    list[str]
-        File IDs of uploads performed on *this* call.  URLs that were already
-        in the skip-log are omitted from the return value.
+    tuple[list[str], set[str]]
+        ``(file_ids, unavailable)``.  *file_ids* are uploads performed on
+        *this* call.  *unavailable* holds basenames that timed out or
+        raised.  Skip-log hits and Drive-name hits are available and
+        appear in neither collection as failures.
 
     Raises
     ------
     ValueError
         If *drive_folder_link* is blank.
-    VideoShareError (or subclass)
-        On the first upload failure.  URLs after the failing one are not
-        attempted.
     """
     import json
+    import sys
     from pathlib import Path
+    from report_config import REPORT_UPLOAD_TIMEOUT_S
+
+    if timeout_s is None:
+        timeout_s = REPORT_UPLOAD_TIMEOUT_S
 
     require_drive_folder_link(drive_folder_link)
 
-    already_uploaded = _load_skip_log(log_path)
+    existing = set(existing_names or ())
+    already = _load_skip_log(log_path)
+    unavailable: set = set()
     file_ids: list = []
 
     with Path(log_path).open("a") as log_fh:
         for url in urls:
-            if url in already_uploaded:
+            name = url.rstrip("/").rsplit("/", 1)[-1]
+            if url in already or name in existing:
+                print(f"skip {name}: already present", file=sys.stderr)
                 continue
-            file_id = client.upload_from_s3(
-                s3_url=url, drive_folder_link=drive_folder_link
-            )
-            log_fh.write(json.dumps({"s3_url": url, "file_id": file_id}) + "\n")
-            log_fh.flush()
-            file_ids.append(file_id)
+            try:
+                fid = _upload_one(client, url, drive_folder_link, timeout_s)
+                log_fh.write(json.dumps({"s3_url": url, "file_id": fid}) + "\n")
+                log_fh.flush()
+                file_ids.append(fid)
+                existing.add(name)
+            except Exception as exc:
+                print(
+                    f"skip {name}: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                )
+                unavailable.add(name)
+                continue
 
-    return file_ids
-
-
-# ---------------------------------------------------------------------------
-# Step 15 — Email the local PDF only after uploads succeed
-# ---------------------------------------------------------------------------
-
-def deliver_report(
-    client,
-    urls,
-    drive_folder_link,
-    pdf_path,
-    log_path,
-    destination_email=None,
-) -> str:
-    """Upload all *urls* to Drive, then email *pdf_path* to *destination_email*.
-
-    Parameters
-    ----------
-    client:
-        A ``VideoShareClient`` (or fake in tests) with ``upload_from_s3`` and
-        ``send_pdf_email``.
-    urls:
-        Iterable of non-empty S3 URLs to upload (may be empty; email still
-        sent).
-    drive_folder_link:
-        Drive folder URL passed verbatim to ``upload_from_s3``.
-    pdf_path:
-        Local path to the PDF to attach.  Raises ``FileNotFoundError`` if the
-        file does not exist — checked before any upload attempt.
-    log_path:
-        Path to the per-date JSONL skip-log forwarded to ``upload_videos``.
-    destination_email:
-        Recipient address.  Defaults to ``REPORT_EMAIL`` from
-        ``report_config``.
-
-    Returns
-    -------
-    str
-        The Gmail message ID returned by ``send_pdf_email``.
-
-    Raises
-    ------
-    FileNotFoundError
-        If *pdf_path* does not exist on disk (before any upload).
-    ValueError
-        If *drive_folder_link* is blank (propagated from ``upload_videos``).
-    VideoShareError (or subclass)
-        On the first upload failure; ``send_pdf_email`` is not called.
-    """
-    from pathlib import Path
-    from report_config import REPORT_EMAIL
-
-    if destination_email is None:
-        destination_email = REPORT_EMAIL
-
-    if not Path(pdf_path).exists():
-        raise FileNotFoundError(f"PDF not found: {pdf_path}")
-
-    upload_videos(client, urls, drive_folder_link, log_path)
-
-    return client.send_pdf_email(
-        destination_email=destination_email,
-        pdf_path=pdf_path,
-    )
+    return (file_ids, unavailable)
 
 
 # ---------------------------------------------------------------------------
@@ -271,3 +268,52 @@ def purge_old_reports(output_dir, anchor_date, retention_days=None) -> list:
             deleted.append(p)
 
     return deleted
+
+
+# ---------------------------------------------------------------------------
+# Step 17 — List filenames already present in the Drive folder
+# ---------------------------------------------------------------------------
+
+def drive_existing_names(client, drive_folder_link) -> set:
+    """Return the set of filenames currently in the Drive folder.
+
+    Lists the folder once with a paginated ``files().list`` call, following
+    ``nextPageToken`` until it is absent.  Names are the Drive filenames as
+    stored (case-sensitive).  The library has no public list-folder method, so
+    this reads ``client._drive._service`` (the Drive v3 service).
+
+    Parameters
+    ----------
+    client:
+        A ``VideoShareClient`` (or fake in tests) exposing ``_drive._service``.
+    drive_folder_link:
+        Drive folder URL or bare folder ID accepted by
+        ``parse_drive_folder_link``.
+
+    Returns
+    -------
+    set[str]
+        Every ``name`` returned across all pages.  An empty folder yields an
+        empty set.
+    """
+    from gdrive_video_share.links import parse_drive_folder_link
+
+    folder_id = parse_drive_folder_link(drive_folder_link)
+    service = client._drive._service
+    names: set = set()
+    token = None
+    while True:
+        response = service.files().list(
+            q=f"'{folder_id}' in parents and trashed=false",
+            fields="nextPageToken, files(name)",
+            spaces="drive",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+            pageToken=token,
+        ).execute()
+        for f in response.get("files", []):
+            names.add(f["name"])
+        token = response.get("nextPageToken")
+        if not token:
+            break
+    return names

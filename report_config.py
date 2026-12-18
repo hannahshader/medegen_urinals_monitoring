@@ -33,11 +33,14 @@ REPORT_OUTPUT_DIR = Path(os.environ.get("REPORT_OUTPUT_DIR", str(_default_output
 # Delivery constants (Steps 13–16)
 # ---------------------------------------------------------------------------
 
-# Destination email for the daily PDF.
-REPORT_EMAIL = "hannah@tristar.ai"
+# Destination addresses for the daily PDF. One Gmail message is sent per address.
+REPORT_EMAILS = ("hannah@tristar.ai", "testnothing@tristar.ai")
 
 # Path to the gdrive_video_share library config (repo-relative; no inline secrets).
 GDRIVE_CONFIG_PATH = Path(__file__).resolve().parent / "config.toml"
 
 # Local PDF retention: delete reports whose anchor date is this many days old.
 REPORT_RETENTION_DAYS = 7
+
+# Per-video Drive upload cap (seconds). A video that exceeds this is skipped.
+REPORT_UPLOAD_TIMEOUT_S = 3600
