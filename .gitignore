@@ -8,3 +8,10 @@ corners/
 
 # Tests
 tests/
+secrets/
+
+# Daily report output and delivery skip-logs
+reports/
+
+# gdrive_video_share library config (paths to secrets; not inlined credentials)
+config.toml

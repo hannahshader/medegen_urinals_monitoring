@@ -1,2 +1,4 @@
 boto3
 psycopg2-binary
+reportlab
+git+https://github.com/hannahshader/google_drive_video_share.git@a7dbfdb91a5337723dce46f2c98bdc1dcf6feb74
