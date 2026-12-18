@@ -20,19 +20,16 @@ from incomplete_videos import SQL
 def collect_upload_urls(rows) -> list:
     """Return unique non-empty s3_video URLs from *rows* in first-seen order.
 
-    *rows* is an iterable of objects with an ``s3_video`` attribute or
-    indexable by the string ``"s3_video"``.  ``None`` and empty-string values
+    *rows* is an iterable of query tuples from ``incomplete_videos.SQL``.
+    That query selects ``s3_video`` as its last column, the same convention
+    ``sort_frames.py`` uses (``row[-1]``).  ``None`` and empty-string values
     are silently skipped; callers are responsible for warning the operator
     about blank rows before calling this function.
     """
     seen: set = set()
     urls: list = []
     for row in rows:
-        # Support both RealDictRow-style and tuple/namedtuple access.
-        try:
-            url = row["s3_video"]
-        except (TypeError, KeyError):
-            url = row.s3_video  # type: ignore[union-attr]
+        url = row[-1]
         if not url:
             continue
         if url in seen:
